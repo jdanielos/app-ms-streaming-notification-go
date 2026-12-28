@@ -89,6 +89,22 @@ func GetCache(key string, dest any) (bool, error) {
 	return true, json.Unmarshal([]byte(val), dest)
 }
 
+// AllowRate cuenta un intento en `key` y dice si sigue dentro de `max` por
+// ventana. La ventana empieza con el primer intento y Redis la borra al vencer.
+func AllowRate(key string, max int64, window time.Duration) (bool, error) {
+	client := GetRedisClient(os.Getenv("URL_REDIS_SYSTEM"), 3)
+	attempts, err := client.Incr(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+	if attempts == 1 {
+		if err := client.Expire(ctx, key, window).Err(); err != nil {
+			return false, err
+		}
+	}
+	return attempts <= max, nil
+}
+
 func BuildRedisKey(prefix string, userID string, query map[string]interface{}) string {
 	serialized, _ := json.Marshal(query)
 	raw := prefix + ":" + userID + ":" + string(serialized)

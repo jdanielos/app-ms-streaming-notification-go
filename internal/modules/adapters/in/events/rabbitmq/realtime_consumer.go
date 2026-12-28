@@ -49,6 +49,9 @@ func setupTopology(ch *amqp091.Channel) error {
 	if err := ch.QueueBind(constants.REALTIME_WEBSOCKET_QUEUE, "live.*.chat.*", constants.REALTIME_WEBSOCKET_EXCHANGE, false, nil); err != nil {
 		return err
 	}
+	if err := ch.QueueBind(constants.REALTIME_WEBSOCKET_QUEUE, "live.*.stats.*", constants.REALTIME_WEBSOCKET_EXCHANGE, false, nil); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -114,6 +117,17 @@ func (c *RealtimeCommentEventConsumer) Start() {
 /** Consume hasta que el flujo se cierre. */
 func consumirMensajes(c *RealtimeCommentEventConsumer, messages <-chan amqp091.Delivery) {
 	for message := range messages {
+		if strings.HasPrefix(message.RoutingKey, "live.") && strings.Contains(message.RoutingKey, ".stats.") {
+			var event realtime.LiveStatsEvent
+			if err := json.Unmarshal(message.Body, &event); err != nil || event.SessionID == "" {
+				slog.Error("realtime_live_stats_event_decode_failed", "error", err, "routing_key", message.RoutingKey)
+				_ = message.Nack(false, false)
+				continue
+			}
+			c.hub.PublishLiveStats(event)
+			_ = message.Ack(false)
+			continue
+		}
 		if strings.HasPrefix(message.RoutingKey, "live.") {
 			var event realtime.LiveChatEvent
 			if err := json.Unmarshal(message.Body, &event); err != nil || event.SessionID == "" || len(event.Message) == 0 {

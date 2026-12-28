@@ -3,6 +3,7 @@ package emails
 import (
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/streamingNotifyHub/internal/infrastructure/config"
@@ -21,7 +22,18 @@ func NewSendClientOtpEmaisHandler(usc *emails.SendClientOtpEmaisUseCase) *SendCl
 	}
 }
 
+// Tope por IP de la ruta publica de registro: sin el, cualquiera la usa para
+// bombardear buzones desde el remitente oficial.
+const maxOtpRequestsPerIPPerMinute = 5
+
 func (uc *SendClientOtpEmaisHandler) ExecuteSendClientEmailsHandlers(c *fiber.Ctx) error {
+	allowed, err := config.AllowRate("notify:otp_register:ip:"+c.IP(), maxOtpRequestsPerIPPerMinute, time.Minute)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return config.NewTooManyRequests()
+	}
 
 	var data command.SendOtpCommandRequest
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/streamingNotifyHub/internal/infrastructure/auth"
 	"github.com/streamingNotifyHub/internal/modules/domains/ports"
 )
 
@@ -18,10 +19,7 @@ func NewInboxHandler(repository ports.NotificationRepositoryInterface) *InboxHan
 }
 
 func (h *InboxHandler) GetInbox(c *fiber.Ctx) error {
-	userID := c.Get("x-account-id")
-	if userID == "" {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "x-account-id requerido"})
-	}
+	userID := auth.UserID(c) // verificado por auth.SessionVerifier.Middleware
 	limit, _ := strconv.Atoi(c.Query("limit", "30"))
 	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
 	defer cancel()
@@ -43,10 +41,7 @@ func (h *InboxHandler) GetInbox(c *fiber.Ctx) error {
 // de pagina: incrustarlos en cada respuesta obligaria a recontar las diez mil
 // notificaciones del usuario cada vez que baja treinta filas mas.
 func (h *InboxHandler) GetCategories(c *fiber.Ctx) error {
-	userID := c.Get("x-account-id")
-	if userID == "" {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "x-account-id requerido"})
-	}
+	userID := auth.UserID(c) // verificado por auth.SessionVerifier.Middleware
 	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
 	defer cancel()
 	categories, err := h.repository.ListCategories(ctx, userID)
@@ -62,10 +57,7 @@ func (h *InboxHandler) GetCategories(c *fiber.Ctx) error {
 // navegador: al reabrir la campana la bandeja venia otra vez del servidor sin
 // leer. `?category=` limita a la categoria abierta; sin el, todas.
 func (h *InboxHandler) MarkAllRead(c *fiber.Ctx) error {
-	userID := c.Get("x-account-id")
-	if userID == "" {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "x-account-id requerido"})
-	}
+	userID := auth.UserID(c) // verificado por auth.SessionVerifier.Middleware
 	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
 	defer cancel()
 	updated, err := h.repository.MarkAllRead(ctx, userID, c.Query("category"))

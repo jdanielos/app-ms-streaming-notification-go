@@ -1,13 +1,12 @@
 package notifications
 
 import (
-	"bytes"
 	"fmt"
-	"text/template"
 	"time"
 
 	"github.com/streamingNotifyHub/internal/infrastructure/config"
 	"github.com/streamingNotifyHub/internal/infrastructure/constants"
+	"github.com/streamingNotifyHub/internal/modules/core/templates"
 	"github.com/streamingNotifyHub/internal/modules/domains/entities/command"
 	"github.com/streamingNotifyHub/internal/modules/domains/entities/email"
 	"github.com/streamingNotifyHub/internal/modules/domains/ports"
@@ -23,30 +22,28 @@ func NewSendClientOtpEmaisUseCase(ports ports.EventEmailsInterface) *Notificatio
 	}
 }
 
+// otpEmailTexts dice para que es el codigo. El tipo lo pone el servicio de usuarios:
+// "login_verification" al iniciar sesion y "default" al recuperar la contraseña.
+func otpEmailTexts(typeTemplated string) (title, intro string) {
+	if typeTemplated == "login_verification" {
+		return "Confirma que eres tú", "Escribe este código en Nexus para terminar de iniciar sesión."
+	}
+	return "Recupera tu contraseña", "Escribe este código en Nexus para crear una contraseña nueva."
+}
+
 func (uc *NotificationServices) SendOtpService(data *command.AuthenticatedUserCommand) (email.EntityEmailOtpResponse, error) {
 	code := data.Code
 	if code == "" {
 		return email.EntityEmailOtpResponse{}, config.NewErrCodeEntitiesDataInvalid(fmt.Errorf("código OTP no configurado"))
 	}
 
-	// La plantilla imprime este valor tal cual detrás de "Caduca en": sin la
-	// unidad quedaba "Caduca en 5.".
-	dataTemplated := map[string]string{
-		"codeOtp":  code,
-		"timeCode": "5 minutos",
-	}
-
-	tmpl, err := template.ParseFiles("internal/modules/core/templates/SendOtpsEmail.html")
+	title, intro := otpEmailTexts(data.TypeTemplated)
+	html, err := templates.OtpEmail{
+		Title: title, Intro: intro, Email: data.Email, Code: code, TimeCode: "5 minutos",
+	}.Render()
 	if err != nil {
 		return email.EntityEmailOtpResponse{}, config.NewInternalServerError(err)
 	}
-
-	var tplBuffer bytes.Buffer
-	if err := tmpl.Execute(&tplBuffer, dataTemplated); err != nil {
-		return email.EntityEmailOtpResponse{}, config.NewErrCodeBadRequestDataSystem(err)
-	}
-
-	html := tplBuffer.String()
 
 	// 5. Enviar al repositorio
 	response, errRepository := uc.ports.SendOtpsEmail(data, html)

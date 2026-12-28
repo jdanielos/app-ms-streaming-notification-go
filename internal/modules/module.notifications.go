@@ -2,6 +2,8 @@ package modules
 
 import (
 	"github.com/gofiber/contrib/websocket"
+	"github.com/gofiber/fiber/v2"
+	"github.com/streamingNotifyHub/internal/infrastructure/auth"
 	"github.com/streamingNotifyHub/internal/infrastructure/config"
 	"log/slog"
 
@@ -20,16 +22,18 @@ import (
 func ConfigureNotificationWebsocket(
 	hub *realtime.NotificationHub,
 	inbox *handlers.InboxHandler,
+	verifier *auth.SessionVerifier,
 	store *types.HandlersStore,
 	_ *config.AppSettings,
 ) {
+	requireSession := []fiber.Handler{verifier.Middleware()}
 	store.Handlers = append(store.Handlers, types.SliceHandlers{
 		Prefix: "",
 		Routes: []types.HandlerModule{
 			{Route: constants.API_ROUTER_STABLE + "/graphql/ws", Method: "GET", Handler: websocket.New(hub.Handle, websocket.Config{Subprotocols: []string{"graphql-transport-ws"}})},
-			{Route: constants.API_ROUTER_STABLE + "/notifications", Method: "GET", Handler: inbox.GetInbox},
-			{Route: constants.API_ROUTER_STABLE + "/notifications/categories", Method: "GET", Handler: inbox.GetCategories},
-			{Route: constants.API_ROUTER_STABLE + "/notifications/read-all", Method: "POST", Handler: inbox.MarkAllRead},
+			{Route: constants.API_ROUTER_STABLE + "/notifications", Method: "GET", Handler: inbox.GetInbox, Middlewares: requireSession},
+			{Route: constants.API_ROUTER_STABLE + "/notifications/categories", Method: "GET", Handler: inbox.GetCategories, Middlewares: requireSession},
+			{Route: constants.API_ROUTER_STABLE + "/notifications/read-all", Method: "POST", Handler: inbox.MarkAllRead, Middlewares: requireSession},
 		},
 	})
 }
@@ -43,6 +47,7 @@ func ModuleNotificationsProvider() []fx.Option {
 	return []fx.Option{
 		/* === INFRASTRUCTURE === */
 		fx.Provide(database.NewPostgresPool),
+		fx.Provide(auth.NewSessionVerifier),
 		fx.Provide(realtime.NewNotificationHub),
 		fx.Provide(func(hub *realtime.NotificationHub) ports.NotificationPublisher { return hub }),
 

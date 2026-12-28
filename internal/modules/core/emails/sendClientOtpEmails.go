@@ -1,19 +1,22 @@
 package emails
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"math/rand"
-	"text/template"
 	"time"
 
 	"github.com/streamingNotifyHub/internal/infrastructure/config"
 	"github.com/streamingNotifyHub/internal/infrastructure/constants"
+	"github.com/streamingNotifyHub/internal/modules/core/templates"
 	"github.com/streamingNotifyHub/internal/modules/domains/entities/command"
 	"github.com/streamingNotifyHub/internal/modules/domains/entities/email"
 	"github.com/streamingNotifyHub/internal/modules/domains/ports"
 )
+
+// La vigencia del codigo la decide el servidor: es la misma con la que se
+// guarda en Redis. El `time_code_verification` del cliente se ignora.
+const registerOtpTTL = 5 * time.Minute
 
 type SendClientOtpEmaisUseCase struct {
 	RepositoryEmails ports.EmailsRepositoryInterface
@@ -31,26 +34,28 @@ func (uc *SendClientOtpEmaisUseCase) ExecuteSendClientEmailsUseCase(data command
 	if errValid != nil {
 		return email.EntityEmailOtpResponse{}, config.NewErrCodeEntitiesDataInvalid(errors.New(errValid.Error()))
 	}
-	code := fmt.Sprintf("%06d", rand.Intn(1000000))
-
-	data.Subject = fmt.Sprintf("Tu código de verificación es %s", code)
-
-	dataTemplated := map[string]interface{}{
-		"codeOtp":  code,
-		"timeCode": data.TimeCodeVerification,
-	}
-
-	tmpl, err := template.ParseFiles("internal/modules/core/templates/SendOtpsEmail.html")
+	// Un reenvio por correo y minuto, aunque cambie la IP.
+	allowed, err := config.AllowRate("notify:otp_register:email:"+data.Email, 1, time.Minute)
 	if err != nil {
 		return email.EntityEmailOtpResponse{}, config.NewInternalServerError(err)
 	}
-
-	var tplBuffer bytes.Buffer
-	if err := tmpl.Execute(&tplBuffer, dataTemplated); err != nil {
-		return email.EntityEmailOtpResponse{}, config.NewErrCodeBadRequestDataSystem(err)
+	if !allowed {
+		return email.EntityEmailOtpResponse{}, config.NewTooManyRequests()
 	}
+	code := fmt.Sprintf("%06d", rand.Intn(1000000))
 
-	html := tplBuffer.String()
+	data.Subject = fmt.Sprintf("Tu código de Nexus es %s", code)
+
+	html, err := templates.OtpEmail{
+		Title:    "Confirma tu correo",
+		Intro:    "Escribe este código en Nexus para terminar de crear tu cuenta.",
+		Email:    data.Email,
+		Code:     code,
+		TimeCode: fmt.Sprintf("%d minutos", int(registerOtpTTL.Minutes())),
+	}.Render()
+	if err != nil {
+		return email.EntityEmailOtpResponse{}, config.NewInternalServerError(err)
+	}
 
 	// 5. Enviar al repositorio
 	response, errRepository := uc.RepositoryEmails.SendOtpsEmails(data, html)
@@ -58,7 +63,7 @@ func (uc *SendClientOtpEmaisUseCase) ExecuteSendClientEmailsUseCase(data command
 		return email.EntityEmailOtpResponse{}, config.NewErrCodeBadRequestDataSystem(errRepository)
 	}
 
-	config.SetCache(fmt.Sprintf("%s:%s", constants.REDIS_KEYS[0], data.Email), map[string]string{"code": code}, 5*time.Minute)
+	config.SetCache(fmt.Sprintf("%s:%s", constants.REDIS_KEYS[0], data.Email), map[string]string{"code": code}, registerOtpTTL)
 
 	return response, nil
 }

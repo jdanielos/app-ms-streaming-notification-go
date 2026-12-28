@@ -8,9 +8,8 @@ import (
 
 // NotificationEventDTO es el contrato que publican los demas microservicios.
 //
-// Se mantiene aparte de `AuthEventDTO`, que sigue sirviendo al flujo de correos
-// de OTP mientras los emisores migran. Cuando no queden emisores del viejo, ese
-// se borra.
+// Se mantiene aparte de `AuthEventDTO`, que es el contrato de los correos de
+// OTP. Los dos llegan por la misma cola.
 type NotificationEventDTO struct {
 	// Identificador del evento en el servicio origen. TIENE que ser estable
 	// entre reintentos del emisor: es lo unico que impide guardar la misma

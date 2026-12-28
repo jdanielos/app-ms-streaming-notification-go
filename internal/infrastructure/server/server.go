@@ -17,11 +17,14 @@ import (
 	"go.uber.org/fx"
 )
 
+const internalErrorMessage = "Error interno del servidor, intente nuevamente"
+
 func setRoutersByModules(app *fiber.App, h *types.HandlersStore, _ *config.AppSettings) {
 	for _, handlerModule := range h.Handlers {
 		group := app.Group("/" + handlerModule.Prefix)
 		for _, routersItems := range handlerModule.Routes {
-			group.Add(routersItems.Method, routersItems.Route, routersItems.Handler)
+			handlers := append(append([]fiber.Handler{}, routersItems.Middlewares...), routersItems.Handler)
+			group.Add(routersItems.Method, routersItems.Route, handlers...)
 		}
 	}
 }
@@ -56,7 +59,7 @@ func NewFiberServer(lc fx.Lifecycle, h *types.HandlersStore, appsettings *config
 			code := fiber.StatusInternalServerError
 			resp := config.ResponseSystem{
 				Success:      false,
-				Message:      err.Error(),
+				Message:      internalErrorMessage,
 				InternalCode: "ERROR_SYSTEM",
 				Code:         5000,
 				Status:       500,
@@ -67,6 +70,14 @@ func NewFiberServer(lc fx.Lifecycle, h *types.HandlersStore, appsettings *config
 				resp.InternalCode = e.InternalCode
 				resp.Status = e.Status
 				code = e.Status
+				if code < fiber.StatusInternalServerError {
+					resp.Message = e.Message // validaciones pensadas para el usuario
+				}
+			}
+			// El detalle de un 5xx (pgx, Redis, plantillas) se queda en el log:
+			// al cliente solo le sirve saber que fallo el servidor.
+			if code >= fiber.StatusInternalServerError {
+				slog.Error("http_internal_error", "path", c.Path(), "error", err)
 			}
 
 			return c.Status(code).JSON(resp)

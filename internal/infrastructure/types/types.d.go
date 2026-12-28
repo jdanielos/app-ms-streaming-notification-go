@@ -8,6 +8,8 @@ type HandlerModule struct {
 	Handler fiber.Handler // Cambiamos a http.HandlerFunc
 	Route   string
 	Method  string // Cambiamos a string
+	// Middlewares corren antes del Handler y en este orden (auth, rate limit...).
+	Middlewares []fiber.Handler
 }
 
 type SliceHandlers struct {

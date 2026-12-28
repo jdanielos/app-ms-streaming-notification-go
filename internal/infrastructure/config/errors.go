@@ -32,6 +32,7 @@ const (
 	ErrCodeBadRequestDataSystem                  = 1004
 	ErrCodeInternalServer                        = 5000
 	ErrCodeUnprocessableEntityInvalidDataRequest = 1011
+	ErrCodeTooManyRequests                       = 1029
 )
 
 // NewAuthInvalidCredentials imita a Self::AuthInvalidCredentials(String)
@@ -75,5 +76,14 @@ func NewErrCodeEntitiesDataInvalid(err error) *AppError {
 		Code:         ErrCodeEntitiesDataInvalid,
 		InternalCode: "INTERNAL_ENTITY_SERVER",
 		Status:       http.StatusUnprocessableEntity,
+	}
+}
+
+func NewTooManyRequests() *AppError {
+	return &AppError{
+		Message:      "Demasiadas solicitudes, intente nuevamente en un minuto",
+		Code:         ErrCodeTooManyRequests,
+		InternalCode: "TOO_MANY_REQUESTS",
+		Status:       http.StatusTooManyRequests,
 	}
 }

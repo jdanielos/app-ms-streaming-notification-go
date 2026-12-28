@@ -22,15 +22,18 @@ const (
 	processTimeout = 15 * time.Second
 )
 
-// NotificationEventConsumer consume el contrato nuevo de notificaciones.
+// NotificationEventConsumer es el UNICO lector de la cola, que trae dos cosas:
+// notificaciones (por el exchange topic) y correos de OTP (publicados directo).
 //
-// Convive con `AuthEventConsumer`, que sigue atendiendo los correos de OTP
-// mientras los emisores migran.
+// Con un consumidor para cada una, RabbitMQ repartia los mensajes por turnos sin
+// mirar el tipo: los codigos que caian en el de notificaciones se descartaban y el
+// correo no salia nunca.
 type NotificationEventConsumer struct {
 	channel   *amqp091.Channel
 	queueName *string
 	usecase   *notifications.ProcessNotificationUseCase
 	debouncer *notifications.NotificationDebouncer
+	otp       *notifications.NotificationServices
 	// Pide un canal NUEVO cuando el actual muere - ver la nota de
 	// `ChannelFactory`. Antes esto no existia: si Rabbit se caia, los 5
 	// workers simplemente terminaban su `range` y el consumidor se quedaba
@@ -44,6 +47,7 @@ func NewNotificationEventConsumer(
 	newChannel brokers.ChannelFactory,
 	usecase *notifications.ProcessNotificationUseCase,
 	debouncer *notifications.NotificationDebouncer,
+	otp *notifications.NotificationServices,
 ) *NotificationEventConsumer {
 	return &NotificationEventConsumer{
 		channel:    channel,
@@ -51,6 +55,7 @@ func NewNotificationEventConsumer(
 		newChannel: newChannel,
 		usecase:    usecase,
 		debouncer:  debouncer,
+		otp:        otp,
 	}
 }
 
@@ -133,6 +138,11 @@ func (c *NotificationEventConsumer) handle(message amqp091.Delivery, workerID in
 		slog.Int("worker", workerID),
 		slog.String("routing_key", message.RoutingKey),
 	)
+
+	if isOtpEmail(message) {
+		handleOtpEmail(message, log, c.otp.SendOtpService)
+		return
+	}
 
 	var event dto.NotificationEventDTO
 	if err := json.Unmarshal(message.Body, &event); err != nil {

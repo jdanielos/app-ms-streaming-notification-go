@@ -1,12 +1,15 @@
 package realtime
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gofiber/contrib/websocket"
+	"github.com/streamingNotifyHub/internal/infrastructure/auth"
 	"github.com/streamingNotifyHub/internal/modules/domains/entities/notification"
 )
 
@@ -92,6 +95,13 @@ type LiveChatEvent struct {
 	Message   json.RawMessage `json:"message"`
 }
 
+// LiveStatsEvent trae solo las cifras que cambiaron; la otra llega en null.
+type LiveStatsEvent struct {
+	SessionID  string `json:"sessionId"`
+	LikesCount *int64 `json:"likesCount"`
+	Viewers    *int64 `json:"viewers"`
+}
+
 type creatorFollowEventPayload struct {
 	CreatorID   string `json:"creatorId"`
 	ActorUserID string `json:"actorUserId"`
@@ -119,6 +129,12 @@ type commentEventPayload struct {
 
 type subscription struct{ kind, videoID, creatorID, liveSessionID string }
 
+// isPublic: lo que tambien recibe un invitado. Son datos que la web ya muestra sin
+// cuenta, y el id de una sala privada solo lo conoce quien tiene su codigo.
+func (s subscription) isPublic() bool {
+	return s.kind == "live_chat" || s.kind == "live_stats"
+}
+
 type client struct {
 	conn          *websocket.Conn
 	mu            sync.Mutex
@@ -128,12 +144,13 @@ type client struct {
 // NotificationHub es el unico gateway WebSocket. Un socket puede tener varias
 // suscripciones: notificaciones por usuario y eventos de comentarios por video.
 type NotificationHub struct {
-	mu      sync.RWMutex
-	clients map[string]map[*client]struct{}
+	mu       sync.RWMutex
+	clients  map[string]map[*client]struct{}
+	verifier *auth.SessionVerifier
 }
 
-func NewNotificationHub() *NotificationHub {
-	return &NotificationHub{clients: make(map[string]map[*client]struct{})}
+func NewNotificationHub(verifier *auth.SessionVerifier) *NotificationHub {
+	return &NotificationHub{clients: make(map[string]map[*client]struct{}), verifier: verifier}
 }
 
 func (h *NotificationHub) Handle(conn *websocket.Conn) {
@@ -156,11 +173,18 @@ func (h *NotificationHub) Handle(conn *websocket.Conn) {
 			if err := json.Unmarshal(message.Payload, &payload); err != nil {
 				return
 			}
-			accountID = payload.Headers["x-account-id"]
-			if accountID == "" {
-				_ = conn.WriteJSON(map[string]any{"type": "connection_error", "payload": map[string]string{"message": "x-account-id requerido"}})
+			// Sin cuenta se entra como invitado (userID vacio) y solo se reciben
+			// streams publicos. Con credenciales, tienen que ser validas.
+			var userID string
+			var err error
+			if auth.CredentialsFrom(func(name string) string { return payload.Headers[name] }) != (auth.Credentials{}) {
+				userID, err = h.authenticate(payload.Headers)
+			}
+			if err != nil {
+				_ = conn.WriteJSON(map[string]any{"type": "connection_error", "payload": map[string]string{"message": "no autorizado"}})
 				return
 			}
+			accountID = userID
 			current = &client{conn: conn, subscriptions: make(map[string]subscription)}
 			h.add(accountID, current)
 			slog.Info("notification_websocket_authenticated", "user_id", accountID)
@@ -200,6 +224,20 @@ func (h *NotificationHub) Handle(conn *websocket.Conn) {
 					return
 				}
 				stream = subscription{kind: "live_chat", liveSessionID: vars.SessionID}
+			} else if strings.Contains(payload.Query, "liveStatsEvents") {
+				var vars struct {
+					SessionID string `json:"sessionId"`
+				}
+				if err := json.Unmarshal(payload.Variables, &vars); err != nil || vars.SessionID == "" {
+					return
+				}
+				stream = subscription{kind: "live_stats", liveSessionID: vars.SessionID}
+			}
+			if accountID == "" && !stream.isPublic() {
+				// No se cierra el socket: el cliente reconecta al iniciar sesion y
+				// vuelve a pedir todas sus suscripciones.
+				slog.Debug("notification_websocket_guest_stream_ignored", "stream", stream.kind)
+				continue
 			}
 			current.mu.Lock()
 			current.subscriptions[message.ID] = stream
@@ -230,6 +268,18 @@ func (h *NotificationHub) Handle(conn *websocket.Conn) {
 	}
 }
 
+// authenticate verifica la sesion firmada de connection_init. La identidad del
+// socket es el user_id de la sesion, nunca el x-account-id que manda el cliente.
+func (h *NotificationHub) authenticate(headers map[string]string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	userID, err := h.verifier.Verify(ctx, auth.CredentialsFrom(func(name string) string { return headers[name] }))
+	if err != nil {
+		slog.Warn("notification_websocket_unauthorized", "error", err)
+	}
+	return userID, err
+}
+
 func (h *NotificationHub) PublishLiveChat(event LiveChatEvent) {
 	h.mu.RLock()
 	recipients := make([]*client, 0)
@@ -247,6 +297,24 @@ func (h *NotificationHub) PublishLiveChat(event LiveChatEvent) {
 		})
 	}
 	slog.Info("live_chat_websocket_publish", "session_id", event.SessionID, "kind", event.Kind, "recipients", len(recipients))
+}
+
+func (h *NotificationHub) PublishLiveStats(event LiveStatsEvent) {
+	h.mu.RLock()
+	recipients := make([]*client, 0)
+	for _, clients := range h.clients {
+		for c := range clients {
+			recipients = append(recipients, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range recipients {
+		c.writeStream("liveStatsEvents", event, func(s subscription) bool {
+			return s.kind == "live_stats" && strings.EqualFold(s.liveSessionID, event.SessionID)
+		})
+	}
+	slog.Debug("live_stats_websocket_publish", "session_id", event.SessionID, "recipients", len(recipients))
 }
 
 func (h *NotificationHub) Publish(item notification.Notification) {
